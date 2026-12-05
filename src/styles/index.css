@@ -163,11 +163,13 @@ body {
 .modal-backdrop, .sidebar-backdrop { animation: cpFade .18s ease both; }
 .modal-in { animation: cpModal .22s cubic-bezier(.16,1,.3,1) both; }
 .sidebar-in { animation: cpSlide .25s cubic-bezier(.16,1,.3,1) both; }
+.sidebar-in-left { animation: cpSlideLeft .25s cubic-bezier(.16,1,.3,1) both; }
 .row-in { animation: cpRow .3s ease both; }
 .toast-in { animation: cpToast .28s cubic-bezier(.16,1,.3,1) both; }
 @keyframes cpFade { from { opacity: 0 } to { opacity: 1 } }
 @keyframes cpModal { from { opacity: 0; transform: scale(.96) translateY(6px) } to { opacity: 1; transform: none } }
 @keyframes cpSlide { from { transform: translateX(100%) } to { transform: none } }
+@keyframes cpSlideLeft { from { transform: translateX(-100%) } to { transform: none } }
 @keyframes cpRow { from { opacity: 0; transform: translateY(4px) } to { opacity: 1; transform: none } }
 @keyframes cpToast { from { opacity: 0; transform: translateY(8px) scale(.98) } to { opacity: 1; transform: none } }
 .skeleton { background: linear-gradient(90deg,#f4f4f5 25%,#e4e4e7 37%,#f4f4f5 63%); background-size: 400% 100%; animation: cpShimmer 1.4s ease infinite; }

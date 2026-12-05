@@ -238,23 +238,41 @@ export default function CourseDetail() {
               await writeProfileAndEnrollment({ uid: user.uid, name: effectiveName, email: effectiveEmail, courseId, source: 'paystack' })
               navigate(`/dashboard/${courseId}`, { replace: true })
             } else {
-              const exists     = await accountExists(effectiveEmail)
+              const cleanEmail = effectiveEmail.trim().toLowerCase()
               const cleanPhone = form.phone.replace(/\D/g, '')
+              const exists     = await accountExists(cleanEmail).catch(() => false)
+              let enrolledImmediately = false
+
               if (!exists) {
-                const cred = await createUserWithEmailAndPassword(auth, effectiveEmail, cleanPhone)
-                const uid  = cred.user.uid
-                await writeProfileAndEnrollment({ uid, name: effectiveName, email: effectiveEmail, courseId, source: 'paystack' })
-                await activatePendingEnrollments(uid, effectiveEmail)
-                navigate(`/dashboard/${courseId}`, { replace: true })
-              } else {
-                const cleanEmail = effectiveEmail.trim().toLowerCase()
-                await setDoc(doc(db, 'pendingEnrollments', `${cleanEmail}_${courseId}`), {
-                  name: effectiveName, email: cleanEmail, courseId,
-                  source: 'paystack', createdAt: serverTimestamp(),
-                })
-                await setDoc(doc(db, 'orders', reference), { status: 'paid' }, { merge: true })
-                setPaid(true)
-                setSubmitting(false)
+                try {
+                  const cred = await createUserWithEmailAndPassword(auth, cleanEmail, cleanPhone)
+                  const uid  = cred.user.uid
+                  await writeProfileAndEnrollment({ uid, name: effectiveName, email: cleanEmail, courseId, source: 'paystack' })
+                  await activatePendingEnrollments(uid, cleanEmail)
+                  enrolledImmediately = true
+                  navigate(`/dashboard/${courseId}`, { replace: true })
+                } catch (createErr) {
+                  if (createErr.code !== 'auth/email-already-in-use') throw createErr
+                }
+              }
+
+              if (!enrolledImmediately) {
+                // Account already exists (or Firebase Email Enumeration Protection hid it):
+                // try signing in with their phone first, otherwise save as pending enrollment.
+                try {
+                  const cred = await signInWithEmailAndPassword(auth, cleanEmail, cleanPhone)
+                  await writeProfileAndEnrollment({ uid: cred.user.uid, name: effectiveName, email: cleanEmail, courseId, source: 'paystack' })
+                  await activatePendingEnrollments(cred.user.uid, cleanEmail)
+                  navigate(`/dashboard/${courseId}`, { replace: true })
+                } catch {
+                  await setDoc(doc(db, 'pendingEnrollments', `${cleanEmail}_${courseId}`), {
+                    name: effectiveName, email: cleanEmail, courseId,
+                    source: 'paystack', createdAt: serverTimestamp(),
+                  })
+                  await setDoc(doc(db, 'orders', reference), { status: 'paid' }, { merge: true })
+                  setPaid(true)
+                  setSubmitting(false)
+                }
               }
             }
           } catch (err) {

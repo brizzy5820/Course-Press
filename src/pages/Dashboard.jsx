@@ -19,6 +19,7 @@ import { useToast } from '../contexts/ToastContext'
 import CertificateModal, { hasCertificate } from '../components/CertificateModal'
 import { Award } from 'lucide-react'
 import { listMyEnrollments, getCourse, getProgress, flattenLessons } from '../lib/data'
+import { activatePendingEnrollments } from '../lib/access'
 import TopNav from '../components/TopNav'
 import AccountPanel from '../components/AccountPanel'
 
@@ -45,7 +46,13 @@ export default function Dashboard() {
   useEffect(() => {
     if (!user) return
     let isMounted = true
-    listMyEnrollments(user.uid).then(async enrollments => {
+    const loadEnrollments = async () => {
+      if (user.email) {
+        await activatePendingEnrollments(user.uid, user.email).catch(() => {})
+      }
+      return listMyEnrollments(user.uid)
+    }
+    loadEnrollments().then(async enrollments => {
       if (!isMounted) return
       const withCourses = await Promise.all(
         enrollments.map(async e => {

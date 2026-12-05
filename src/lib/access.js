@@ -36,7 +36,7 @@ export async function writeProfileAndEnrollment({ uid, name, email, courseId, so
 
   if (courseId) {
     await setDoc(doc(db, 'enrollments', `${uid}_${courseId}`), {
-      uid, courseId, email, source,
+      uid, courseId, email: normalizeEmail(email), source,
       grantedAt: serverTimestamp(),
     })
   }
@@ -50,9 +50,10 @@ export async function writeProfileAndEnrollment({ uid, name, email, courseId, so
 // converts these into real uid-based enrollment docs automatically.
 // ---------------------------------------------------------------------------
 export async function grantAccessOnly({ name, email, courseId }) {
-  await setDoc(doc(db, 'pendingEnrollments', `${normalizeEmail(email)}_${courseId}`), {
+  const cleanEmail = normalizeEmail(email)
+  await setDoc(doc(db, 'pendingEnrollments', `${cleanEmail}_${courseId}`), {
     name: name || '',
-    email: normalizeEmail(email),
+    email: cleanEmail,
     courseId,
     source: 'manual',
     createdAt: serverTimestamp(),
@@ -66,6 +67,7 @@ export async function grantAccessOnly({ name, email, courseId }) {
 // ---------------------------------------------------------------------------
 export async function activatePendingEnrollments(uid, email) {
   const cleanEmail = normalizeEmail(email)
+  if (!uid || !cleanEmail) return
   const snap = await getDocs(
     query(collection(db, 'pendingEnrollments'), where('email', '==', cleanEmail))
   )

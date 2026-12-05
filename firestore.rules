@@ -37,9 +37,9 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
     match /pendingEnrollments/{id} {
-      allow read: if isAdmin() || (signedIn() && (resource.data.email == request.auth.token.email || resource.data.email == request.auth.token.email.lower()));
+      allow read: if isAdmin() || (signedIn() && 'email' in request.auth.token && request.auth.token.email != null && (resource.data.email == request.auth.token.email || resource.data.email == request.auth.token.email.lower()));
       allow create, update: if isAdmin();
-      allow delete: if isAdmin() || (signedIn() && (resource.data.email == request.auth.token.email || resource.data.email == request.auth.token.email.lower()));
+      allow delete: if isAdmin() || (signedIn() && 'email' in request.auth.token && request.auth.token.email != null && (resource.data.email == request.auth.token.email || resource.data.email == request.auth.token.email.lower()));
     }
     match /orders/{id} {
       allow create: if true;

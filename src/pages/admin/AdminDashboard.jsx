@@ -233,9 +233,9 @@ export default function AdminDashboard() {
           )}
 
           {tab === 'overview' && <Overview model={model} data={data} go={go} />}
-          {tab === 'courses' && <CoursesPanel data={data} model={model} refresh={refresh} showToast={showToast} navigate={navigate} />}
+          {tab === 'courses' && <CoursesPanel data={data} model={model} refresh={refresh} showToast={showToast} navigate={navigate} meUid={me?.uid} />}
           {tab === 'students' && <StudentsPanel data={data} model={model} refresh={refresh} showToast={showToast} meUid={me?.uid} />}
-          {tab === 'grant' && <ManualAccessPanel courses={data?.courses} showToast={showToast} onDone={refresh} />}
+          {tab === 'grant' && <ManualAccessPanel courses={data?.courses} users={data?.users} showToast={showToast} onDone={refresh} />}
         </div>
       </main>
 
@@ -370,10 +370,11 @@ function Overview({ model, data, go }) {
 }
 
 // ── Courses ─────────────────────────────────────────────────────────────────
-function CoursesPanel({ data, model, refresh, showToast, navigate }) {
+function CoursesPanel({ data, model, refresh, showToast, navigate, meUid }) {
   const [creating, setCreating] = useState(false)
   const [busy, setBusy] = useState({})
   const [deleteTarget, setDeleteTarget] = useState(null)
+  const [studentsCourseId, setStudentsCourseId] = useState(null)
   const setRow = (id, v) => setBusy(b => { const n = { ...b }; if (v) n[id] = v; else delete n[id]; return n })
 
   async function handleCreate() {
@@ -394,6 +395,8 @@ function CoursesPanel({ data, model, refresh, showToast, navigate }) {
     finally { setRow(c.id) }
   }
 
+  const activeStudentsCourse = data?.courses.find(c => c.id === studentsCourseId)
+
   return (
     <>
       <PageTitle
@@ -408,13 +411,15 @@ function CoursesPanel({ data, model, refresh, showToast, navigate }) {
           {data.courses.map((c, i) => {
             const rowBusy = busy[c.id]
             const lessons = model.courseById.get(c.id)?.lessonIds.size || 0
+            const studentCount = model.students.filter(s => s.courses.some(cs => cs.courseId === c.id)).length
+            const pendingCount = (data.pending || []).filter(p => p.courseId === c.id).length
             return (
               <div key={c.id} className="row-in flex flex-col md:flex-row md:items-center gap-4 px-5 py-4" style={{ animationDelay: `${i * 30}ms` }}>
                 <div className="h-14 w-24 shrink-0 rounded-lg bg-neutral-100 dark:bg-neutral-800 overflow-hidden">
                   {c.coverImage ? <img src={c.coverImage} alt="" className="h-full w-full object-cover" loading="lazy" /> : <BookOpen className="h-5 w-5 m-auto mt-4 text-muted" />}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-medium truncate">{c.title}</p>
                     <span className={`chip ${c.published ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'}`}>{c.published ? 'Live' : 'Draft'}</span>
                     {c.hasUnpublishedChanges && (
@@ -424,7 +429,24 @@ function CoursesPanel({ data, model, refresh, showToast, navigate }) {
                     )}
                     {c.certificate?.enabled && c.certificate?.imageUrl && <span className="chip bg-amber-500/15 text-amber-700 dark:text-amber-400"><Award className="h-3 w-3" /> Certificate</span>}
                   </div>
-                  <p className="text-xs text-muted mt-1">₦{Number(c.price || 0).toLocaleString()} · {lessons} lessons · {model.enrollByCourse.get(c.id) || 0} students · {model.courseCompletion(c.id)}% completed</p>
+                  <div className="flex items-center flex-wrap gap-x-2 gap-y-1 text-xs text-muted mt-1.5">
+                    <span>₦{Number(c.price || 0).toLocaleString()}</span>
+                    <span>·</span>
+                    <span>{lessons} lessons</span>
+                    <span>·</span>
+                    <button
+                      type="button"
+                      onClick={() => setStudentsCourseId(c.id)}
+                      title="Open students sidebar for this course"
+                      className="inline-flex items-center gap-1 rounded-full bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-400 px-2.5 py-0.5 font-medium transition border border-amber-500/25 cursor-pointer"
+                    >
+                      <Users className="h-3 w-3" />
+                      <span>{studentCount} {studentCount === 1 ? 'student' : 'students'}</span>
+                      {pendingCount > 0 && <span className="opacity-80">({pendingCount} pending)</span>}
+                    </button>
+                    <span>·</span>
+                    <span>{model.courseCompletion(c.id)}% completed</span>
+                  </div>
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                   <button onClick={() => togglePublish(c)} disabled={!!rowBusy} className="btn-ghost">
@@ -441,6 +463,17 @@ function CoursesPanel({ data, model, refresh, showToast, navigate }) {
           })}
         </div>
       )}
+      {activeStudentsCourse && (
+        <CourseStudentsSidebar
+          course={activeStudentsCourse}
+          data={data}
+          model={model}
+          refresh={refresh}
+          showToast={showToast}
+          meUid={meUid}
+          onClose={() => setStudentsCourseId(null)}
+        />
+      )}
       {deleteTarget && (
         <Confirm
           title="Delete course?"
@@ -450,6 +483,444 @@ function CoursesPanel({ data, model, refresh, showToast, navigate }) {
         />
       )}
     </>
+  )
+}
+
+function CourseStudentsSidebar({ course, data, model, refresh, showToast, meUid, onClose }) {
+  const [q, setQ] = useState('')
+  const [filter, setFilter] = useState('all')
+  const [busy, setBusy] = useState('')
+  const [addOpen, setAddOpen] = useState(false)
+  const [selectedUid, setSelectedUid] = useState('')
+  const [inviteForm, setInviteForm] = useState({ name: '', email: '' })
+  const [movingUid, setMovingUid] = useState(null)
+  const [moveTo, setMoveTo] = useState('')
+  const [confirm, setConfirm] = useState(null) // { kind: 'unassign' | 'reset' | 'cancelPending', student?, pending? }
+  const [profileUid, setProfileUid] = useState(null)
+
+  useEffect(() => {
+    const onKey = e => {
+      if (e.key !== 'Escape') return
+      if (confirm || profileUid) return
+      onClose()
+    }
+    window.addEventListener('keydown', onKey)
+    document.body.style.overflow = 'hidden'
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.body.style.overflow = ''
+    }
+  }, [onClose, confirm, profileUid])
+
+  const enrolled = useMemo(() => {
+    return model.students
+      .map(s => {
+        const entry = s.courses.find(cs => cs.courseId === course.id)
+        if (!entry) return null
+        return { ...s, enrollment: entry }
+      })
+      .filter(Boolean)
+  }, [model.students, course.id])
+
+  const filtered = useMemo(() => {
+    const needle = q.trim().toLowerCase()
+    return enrolled.filter(s => {
+      if (filter === 'completed' && s.enrollment.percent < 100) return false
+      if (filter === 'in-progress' && (s.enrollment.percent === 0 || s.enrollment.percent === 100)) return false
+      if (filter === 'not-started' && s.enrollment.percent > 0) return false
+      if (!needle) return true
+      return (s.name || '').toLowerCase().includes(needle) || (s.email || '').toLowerCase().includes(needle)
+    })
+  }, [enrolled, q, filter])
+
+  const coursePending = useMemo(
+    () => (data.pending || []).filter(p => p.courseId === course.id),
+    [data.pending, course.id]
+  )
+
+  const unenrolledUsers = useMemo(() => {
+    const enrolledUids = new Set(enrolled.map(s => s.uid))
+    return model.students.filter(s => !enrolledUids.has(s.uid))
+  }, [model.students, enrolled])
+
+  const otherCourses = useMemo(
+    () => data.courses.filter(c => c.id !== course.id),
+    [data.courses, course.id]
+  )
+
+  const profileStudent = profileUid ? model.students.find(s => s.uid === profileUid) : null
+
+  async function runAction(key, fn, okMsg) {
+    setBusy(key)
+    try {
+      await fn()
+      await refresh()
+      showToast('ok', okMsg)
+      return true
+    } catch (err) {
+      console.error(err)
+      showToast('error', err.code === 'permission-denied' ? 'Permission denied by Firestore rules.' : (err.message || 'Action failed. Please try again.'))
+      return false
+    } finally {
+      setBusy('')
+      setConfirm(null)
+    }
+  }
+
+  async function handleEnrollExisting() {
+    const target = model.students.find(s => s.uid === selectedUid)
+    if (!target) return
+    const ok = await runAction(
+      'enroll-existing',
+      () => grantEnrollment({ uid: target.uid, courseId: course.id, email: target.email, source: 'admin' }),
+      `Enrolled ${target.name || target.email} in "${course.title}".`
+    )
+    if (ok) setSelectedUid('')
+  }
+
+  async function handleInviteByEmail(e) {
+    e.preventDefault()
+    const cleanEmail = normalizeEmail(inviteForm.email)
+    if (!cleanEmail) return
+    const existing = model.students.find(s => normalizeEmail(s.email) === cleanEmail)
+    if (existing) {
+      const ok = await runAction(
+        'invite-email',
+        () => grantEnrollment({ uid: existing.uid, courseId: course.id, email: cleanEmail, source: 'manual' }),
+        `Enrolled ${existing.name || cleanEmail} in "${course.title}".`
+      )
+      if (ok) setInviteForm({ name: '', email: '' })
+      return
+    }
+    const ok = await runAction(
+      'invite-email',
+      () => grantAccessOnly({ name: inviteForm.name.trim(), email: cleanEmail, courseId: course.id }),
+      `Access granted for ${cleanEmail}. They will be enrolled automatically on first sign-in.`
+    )
+    if (ok) setInviteForm({ name: '', email: '' })
+  }
+
+  async function handleReassign(student) {
+    if (!moveTo) return
+    const targetTitle = otherCourses.find(c => c.id === moveTo)?.title || 'selected course'
+    const ok = await runAction(
+      `move-${student.uid}`,
+      () => reassignEnrollment({ uid: student.uid, email: student.email, fromCourseId: course.id, toCourseId: moveTo }),
+      `Moved ${student.name || student.email} to "${targetTitle}".`
+    )
+    if (ok) {
+      setMovingUid(null)
+      setMoveTo('')
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-[60]">
+      <div className="absolute inset-0 bg-black/50 sidebar-backdrop" onClick={onClose} />
+      <aside className="absolute left-0 top-0 h-full w-full max-w-lg bg-white dark:bg-neutral-900 border-r border-neutral-200 dark:border-neutral-800 shadow-2xl flex flex-col sidebar-in-left">
+        {/* Header */}
+        <div className="flex items-start gap-3 p-5 border-b border-soft">
+          <div className="h-11 w-16 shrink-0 rounded-lg bg-neutral-100 dark:bg-neutral-800 overflow-hidden flex items-center justify-center">
+            {course.coverImage ? <img src={course.coverImage} alt="" className="h-full w-full object-cover" /> : <BookOpen className="h-5 w-5 text-muted" />}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <p className="font-semibold truncate">{course.title}</p>
+              <span className={`chip shrink-0 ${course.published ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400' : 'bg-neutral-200 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400'}`}>
+                {course.published ? 'Live' : 'Draft'}
+              </span>
+            </div>
+            <p className="text-xs text-muted mt-1">
+              {enrolled.length} enrolled {enrolled.length === 1 ? 'student' : 'students'}
+              {coursePending.length > 0 ? ` · ${coursePending.length} pending` : ''}
+              {' · '}
+              {model.courseCompletion(course.id)}% completion rate
+            </p>
+          </div>
+          <button type="button" onClick={onClose} className="icon-btn shrink-0" aria-label="Close course students sidebar">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Controls: Search, Filter & Add Student Toggle */}
+        <div className="p-4 border-b border-soft space-y-3 bg-neutral-50/60 dark:bg-neutral-950/40">
+          <div className="flex gap-2">
+            <div className="relative flex-1">
+              <Search className="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+              <input
+                value={q}
+                onChange={e => setQ(e.target.value)}
+                placeholder="Search students in this course…"
+                className="admin-input pl-9 py-2"
+              />
+            </div>
+            <select value={filter} onChange={e => setFilter(e.target.value)} className="admin-input w-36 py-2">
+              <option value="all">All ({enrolled.length})</option>
+              <option value="completed">Completed</option>
+              <option value="in-progress">In progress</option>
+              <option value="not-started">Not started</option>
+            </select>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <button
+              type="button"
+              onClick={() => setAddOpen(v => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700 dark:text-amber-400 hover:underline"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              {addOpen ? 'Hide enroll form' : 'Add / enroll student in this course'}
+            </button>
+            <span className="text-[11px] text-muted tabular-nums">
+              Showing {filtered.length} of {enrolled.length}
+            </span>
+          </div>
+
+          {addOpen && (
+            <div className="rounded-xl border border-soft bg-white dark:bg-neutral-900 p-3.5 space-y-3">
+              {unenrolledUsers.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Enroll existing student</p>
+                  <div className="flex gap-2">
+                    <select value={selectedUid} onChange={e => setSelectedUid(e.target.value)} className="admin-input py-2">
+                      <option value="">Select registered user…</option>
+                      {unenrolledUsers.map(u => (
+                        <option key={u.uid} value={u.uid}>
+                          {u.name ? `${u.name} (${u.email})` : u.email}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={handleEnrollExisting}
+                      disabled={!selectedUid || !!busy}
+                      className="btn-primary py-2 px-3 shrink-0"
+                    >
+                      {busy === 'enroll-existing' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                      Enroll
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <form onSubmit={handleInviteByEmail} className="space-y-2 pt-2 border-t border-soft first:border-t-0 first:pt-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-muted">Grant access by email</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Full name"
+                    value={inviteForm.name}
+                    onChange={e => setInviteForm(f => ({ ...f, name: e.target.value }))}
+                    className="admin-input py-2"
+                  />
+                  <input
+                    required
+                    type="email"
+                    placeholder="student@email.com"
+                    value={inviteForm.email}
+                    onChange={e => setInviteForm(f => ({ ...f, email: e.target.value }))}
+                    className="admin-input py-2"
+                  />
+                </div>
+                <button type="submit" disabled={!!busy} className="btn-secondary w-full justify-center py-2">
+                  {busy === 'invite-email' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <UserPlus className="h-3.5 w-3.5" />}
+                  Grant course access
+                </button>
+              </form>
+            </div>
+          )}
+        </div>
+
+        {/* Body: Student list & course actions */}
+        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+          {filtered.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-neutral-200 dark:border-neutral-800 p-8 text-center">
+              <Users className="h-7 w-7 mx-auto text-muted opacity-60" />
+              <p className="mt-2 text-sm font-medium">
+                {enrolled.length === 0 ? 'No students enrolled yet' : 'No students match your filter'}
+              </p>
+              <p className="text-xs text-muted mt-1">
+                {enrolled.length === 0 ? 'Use "Add / enroll student" above to grant access.' : 'Try clearing your search or progress filter.'}
+              </p>
+            </div>
+          ) : (
+            <ul className="space-y-3">
+              {filtered.map(s => {
+                const c = s.enrollment
+                const isMoving = movingUid === s.uid
+                return (
+                  <li key={s.uid} className="rounded-xl border border-soft p-3.5 bg-white dark:bg-neutral-900">
+                    <div className="flex items-start gap-3">
+                      <Avatar name={s.name} email={s.email} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className="text-sm font-medium truncate">{s.name || 'Unnamed'}</p>
+                            {s.role === 'admin' && (
+                              <span className="chip bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 shrink-0">Admin</span>
+                            )}
+                          </div>
+                          <span className={`text-xs font-semibold tabular-nums shrink-0 ${c.percent === 100 ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600'}`}>
+                            {c.percent}%
+                          </span>
+                        </div>
+                        <p className="text-xs text-muted truncate">{s.email}</p>
+                        <p className="text-[11px] text-muted mt-1">
+                          {c.done}/{c.total} lessons · enrolled {fmtDate(c.grantedAt)}
+                          {c.updatedAt ? ` · active ${fmtDate(c.updatedAt)}` : ''}
+                        </p>
+                        <div className="mt-2">
+                          <ProgressBar percent={c.percent} />
+                        </div>
+                      </div>
+                    </div>
+
+                    {isMoving ? (
+                      <div className="mt-3 flex gap-2 pt-2.5 border-t border-soft">
+                        <select value={moveTo} onChange={e => setMoveTo(e.target.value)} className="admin-input py-1.5 text-xs">
+                          <option value="">Move to course…</option>
+                          {otherCourses.map(oc => (
+                            <option key={oc.id} value={oc.id}>{oc.title}{oc.published ? '' : ' (draft)'}</option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => handleReassign(s)}
+                          disabled={!moveTo || !!busy}
+                          className="btn-primary py-1.5 px-3 text-xs shrink-0"
+                        >
+                          {busy === `move-${s.uid}` ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : 'Move'}
+                        </button>
+                        <button type="button" onClick={() => setMovingUid(null)} className="icon-btn h-8 w-8 shrink-0" aria-label="Cancel move">
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="mt-3 pt-2.5 border-t border-soft flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setProfileUid(s.uid)}
+                          className="btn-ghost text-xs px-2.5 py-1"
+                        >
+                          <Users className="h-3 w-3" /> Profile
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => { setMovingUid(s.uid); setMoveTo('') }}
+                          disabled={!otherCourses.length || !!busy}
+                          className="btn-ghost text-xs px-2.5 py-1"
+                        >
+                          <ArrowRightLeft className="h-3 w-3" /> Reassign
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirm({ kind: 'reset', student: s })}
+                          disabled={!c.done || !!busy}
+                          className="btn-ghost text-xs px-2.5 py-1"
+                        >
+                          <RotateCcw className="h-3 w-3" /> Reset
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirm({ kind: 'unassign', student: s })}
+                          disabled={!!busy}
+                          className="btn-danger text-xs px-2.5 py-1 ml-auto"
+                        >
+                          <X className="h-3 w-3" /> Unassign
+                        </button>
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+          )}
+
+          {coursePending.length > 0 && (
+            <div className="pt-3 mt-3 border-t border-soft space-y-2">
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted">
+                Pending invites ({coursePending.length})
+              </p>
+              <ul className="space-y-2">
+                {coursePending.map(p => (
+                  <li key={p.id} className="flex items-center gap-3 rounded-xl border border-soft px-3.5 py-2.5 bg-neutral-50/60 dark:bg-neutral-800/40">
+                    <Avatar name={p.name} email={p.email} />
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium truncate">{p.name || p.email}</p>
+                      <p className="text-[11px] text-muted truncate">{p.email} · waiting first sign-in</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setConfirm({ kind: 'cancelPending', pending: p })}
+                      disabled={!!busy}
+                      className="btn-danger text-xs px-2.5 py-1 shrink-0"
+                    >
+                      <X className="h-3 w-3" /> Cancel
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {profileStudent && (
+        <StudentDrawer
+          student={profileStudent}
+          courses={data.courses}
+          onClose={() => setProfileUid(null)}
+          refresh={refresh}
+          showToast={showToast}
+          isSelf={profileStudent.uid === meUid}
+        />
+      )}
+
+      {confirm?.kind === 'unassign' && (
+        <Confirm
+          title="Unassign student from course?"
+          body={<><strong>{confirm.student.name || confirm.student.email}</strong> will lose access to <strong>{course.title}</strong>. Their progress is kept if reassigned later.</>}
+          confirmLabel="Unassign"
+          busy={!!busy}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => runAction(
+            'unassign',
+            () => revokeEnrollment(confirm.student.uid, course.id),
+            `Unassigned ${confirm.student.name || confirm.student.email} from "${course.title}".`
+          )}
+        />
+      )}
+
+      {confirm?.kind === 'reset' && (
+        <Confirm
+          title="Reset student progress?"
+          body={<>All completed lessons in <strong>{course.title}</strong> will be cleared for <strong>{confirm.student.name || confirm.student.email}</strong>.</>}
+          confirmLabel="Reset progress"
+          busy={!!busy}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => runAction(
+            'reset',
+            () => resetProgress(confirm.student.uid, course.id),
+            `Reset progress for ${confirm.student.name || confirm.student.email}.`
+          )}
+        />
+      )}
+
+      {confirm?.kind === 'cancelPending' && (
+        <Confirm
+          title="Cancel pending invite?"
+          body={<>Cancel pending access for <strong>{confirm.pending.email}</strong> to <strong>{course.title}</strong>?</>}
+          confirmLabel="Cancel invite"
+          busy={!!busy}
+          onCancel={() => setConfirm(null)}
+          onConfirm={() => runAction(
+            'cancel-pending',
+            () => cancelPendingEnrollment(confirm.pending.id),
+            `Cancelled invite for ${confirm.pending.email}.`
+          )}
+        />
+      )}
+    </div>
   )
 }
 
@@ -711,7 +1182,7 @@ function Confirm({ title, body, confirmLabel, busy, onCancel, onConfirm }) {
 }
 
 // ── Grant manual access ─────────────────────────────────────────────────────
-function ManualAccessPanel({ courses, showToast, onDone }) {
+function ManualAccessPanel({ courses, users, showToast, onDone }) {
   const [form, setForm] = useState({ name: '', email: '', phone: '', courseId: '' })
   const [status, setStatus] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -720,10 +1191,18 @@ function ManualAccessPanel({ courses, showToast, onDone }) {
   async function handleGrant(e) {
     e.preventDefault()
     setBusy(true); setStatus(null)
+    const cleanEmail = normalizeEmail(form.email)
     try {
-      await grantAccessOnly({ name: form.name, email: form.email.trim().toLowerCase(), phone: form.phone, courseId: form.courseId })
-      setStatus({ ok: true, msg: `Access granted. Tell ${form.email} to visit ${window.location.origin}/login — they sign in with their email and phone number. First-time users get an account automatically.` })
-      showToast('ok', `Access granted for ${form.email}.`)
+      const existingUser = (users || []).find(u => normalizeEmail(u.email) === cleanEmail)
+      if (existingUser) {
+        await grantEnrollment({ uid: existingUser.uid, courseId: form.courseId, email: cleanEmail, source: 'manual' })
+        setStatus({ ok: true, msg: `Enrolled ${existingUser.name || cleanEmail} immediately — they can open the course right away on their dashboard.` })
+        showToast('ok', `Enrolled ${existingUser.name || cleanEmail}.`)
+      } else {
+        await grantAccessOnly({ name: form.name, email: cleanEmail, phone: form.phone, courseId: form.courseId })
+        setStatus({ ok: true, msg: `Access granted. Tell ${cleanEmail} to visit ${window.location.origin}/login — they sign in with their email and phone number. First-time users get an account automatically.` })
+        showToast('ok', `Access granted for ${cleanEmail}.`)
+      }
       setForm(f => ({ ...f, name: '', email: '', phone: '' }))
       onDone?.()
     } catch (err) {

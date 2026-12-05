@@ -3,6 +3,7 @@ import { onAuthStateChanged, signOut as firebaseSignOut } from 'firebase/auth'
 import { doc, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore'
 import { auth, db } from '../firebase'
 import NameRequiredModal from '../components/NameRequiredModal'
+import { activatePendingEnrollments } from '../lib/access'
 
 const AuthContext = createContext(null)
 
@@ -21,6 +22,10 @@ export function AuthProvider({ children }) {
       setProfile(null)
 
       if (firebaseUser) {
+        // Activate any pending course enrollments granted by email while offline/unauthenticated
+        if (firebaseUser.email) {
+          activatePendingEnrollments(firebaseUser.uid, firebaseUser.email).catch(() => {})
+        }
         // Subscribe to the user's Firestore profile in real-time
         profileUnsub = onSnapshot(
           doc(db, 'users', firebaseUser.uid),

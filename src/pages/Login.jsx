@@ -10,6 +10,7 @@ import { auth, db } from '../firebase'
 import { getDoc, doc } from 'firebase/firestore'
 import { useAuth } from '../contexts/AuthContext'
 import { activatePendingEnrollments } from '../lib/access'
+import { ensureUserDoc, normalizeEmail } from '../lib/data'
 
 function normalizePhone(raw) {
   return raw.replace(/\D/g, '')
@@ -20,6 +21,8 @@ function buildPhoneCandidates(raw) {
   const candidates = [digits]
   if (digits.startsWith('234') && digits.length >= 13) {
     candidates.push('0' + digits.slice(3))
+  } else if (digits.startsWith('0') && digits.length === 11) {
+    candidates.push('234' + digits.slice(1))
   }
   return [...new Set(candidates)]
 }
@@ -28,12 +31,10 @@ const validateEmail = v => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)
 
 const PHONE_DIGIT_COUNT_MIN = 6
 const PHONE_DIGIT_COUNT_MAX = 15
-const PHONE_DIGIT_SUM_MAX = 99
 
 const ERROR_CODES = {
   invalidEmail: 'E101',
   invalidPhone: 'E102',
-  phoneDigitSumExceeded: 'E103',
   tooManyRequests: 'E104',
   wrongPassword: 'E105',
   emailAlreadyInUse: 'E106',
@@ -151,7 +152,7 @@ export default function Login() {
   const [params]          = useSearchParams()
   const redirectCourse    = params.get('redirect')
 
-  const [email,     setEmail]     = useState('')
+  const [email,     setEmail]     = useState(() => params.get('email') || '')
   const [phone,     setPhone]     = useState('')
   const [busy,      setBusy]      = useState(false)
   const [error,     setError]     = useState('')
@@ -159,7 +160,7 @@ export default function Login() {
   const [mode,      setMode]      = useState('login')
   const [resetOk,   setResetOk]   = useState(false)
 
-  if (!loading && user) {
+  if (!loading && user && !busy) {
     return <Navigate to={isAdmin ? '/admin' : (redirectCourse ? `/dashboard/${redirectCourse}` : '/dashboard')} replace />
   }
 
@@ -169,69 +170,75 @@ export default function Login() {
     e.preventDefault()
     setError('')
     setErrorCode('')
-    const em = email.trim()
+    const cleanEmail = normalizeEmail(email)
     const phoneCandidates = buildPhoneCandidates(phone)
     const digitOnlyPhone = phoneCandidates[0]
-    if (!em || !validateEmail(em)) return fail('Enter a valid email address.', ERROR_CODES.invalidEmail)
+    if (!cleanEmail || !validateEmail(cleanEmail)) return fail('Enter a valid email address.', ERROR_CODES.invalidEmail)
     if (!digitOnlyPhone || digitOnlyPhone.length < PHONE_DIGIT_COUNT_MIN || digitOnlyPhone.length > PHONE_DIGIT_COUNT_MAX) {
       return fail(
         `Enter a valid phone number with ${PHONE_DIGIT_COUNT_MIN}-${PHONE_DIGIT_COUNT_MAX} digits.`,
         ERROR_CODES.invalidPhone
       )
     }
-    const phoneDigitSum = digitOnlyPhone.split('').reduce((sum, digit) => sum + Number(digit), 0)
-    if (phoneDigitSum > PHONE_DIGIT_SUM_MAX) {
-      return fail(
-        `Phone number digits sum must be ${PHONE_DIGIT_SUM_MAX} or less.`,
-        ERROR_CODES.phoneDigitSumExceeded
-      )
-    }
 
     setBusy(true)
-    let signInError = null
-    let wrongPasswordSeen = false
+    let definiteWrongPassword = false
+    let shouldTryCreate = false
+
     for (const candidate of phoneCandidates) {
       try {
-        const cred = await signInWithEmailAndPassword(auth, em, candidate)
-        await activatePendingEnrollments(cred.user.uid, em)
+        const cred = await signInWithEmailAndPassword(auth, cleanEmail, candidate)
+        await activatePendingEnrollments(cred.user.uid, cleanEmail).catch(err => console.warn('Pending enrollment activation warning:', err))
+        await ensureUserDoc(cred.user.uid, { name: cred.user.displayName || '', email: cleanEmail }).catch(() => {})
         const snap = await getDoc(doc(db, 'users', cred.user.uid))
         const role = snap.data()?.role
+        setBusy(false)
         return navigate(role === 'admin' && !redirectCourse ? '/admin' : (redirectCourse ? `/dashboard/${redirectCourse}` : '/dashboard'), { replace: true })
       } catch (err) {
         if (err.code === 'auth/too-many-requests') {
           return fail('Too many attempts. Please wait a few minutes and try again.', ERROR_CODES.tooManyRequests)
         }
-        if (err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential' || err.code === 'auth/invalid-login-credentials') {
-          wrongPasswordSeen = true
-          signInError = signInError || err
+        if (err.code === 'auth/wrong-password') {
+          definiteWrongPassword = true
           continue
         }
-        if (err.code === 'auth/user-not-found' || err.code === 'auth/invalid-email') {
-          signInError = signInError || err
+        if (
+          err.code === 'auth/user-not-found' ||
+          err.code === 'auth/invalid-credential' ||
+          err.code === 'auth/invalid-login-credentials'
+        ) {
+          // Under Firebase Email Enumeration Protection, non-existent accounts also return
+          // auth/invalid-credential or auth/invalid-login-credentials.
+          shouldTryCreate = true
           continue
+        }
+        if (err.code === 'auth/invalid-email') {
+          return fail('Enter a valid email address.', ERROR_CODES.invalidEmail)
         }
         return fail(err.message || 'Sign-in failed. Check your details and try again.', ERROR_CODES.signInFailed)
       }
     }
 
-    if (wrongPasswordSeen) {
-      return fail('Incorrect password or phone number. Use "Forgot password" if you need to reset it.', ERROR_CODES.wrongPassword)
+    if (definiteWrongPassword) {
+      return fail('Incorrect phone number. Use "Forgot your phone number?" if you need to reset it.', ERROR_CODES.wrongPassword)
     }
 
-    const isNotFound = signInError && signInError.code === 'auth/user-not-found'
-    if (isNotFound) {
+    if (shouldTryCreate) {
       try {
-        const cred = await createUserWithEmailAndPassword(auth, em, digitOnlyPhone)
-        await activatePendingEnrollments(cred.user.uid, em)
+        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, digitOnlyPhone)
+        await activatePendingEnrollments(cred.user.uid, cleanEmail).catch(err => console.warn('Pending enrollment activation warning:', err))
+        await ensureUserDoc(cred.user.uid, { name: cred.user.displayName || '', email: cleanEmail }).catch(() => {})
         const snap = await getDoc(doc(db, 'users', cred.user.uid))
         const role = snap.data()?.role
+        setBusy(false)
         return navigate(role === 'admin' && !redirectCourse ? '/admin' : (redirectCourse ? `/dashboard/${redirectCourse}` : '/dashboard'), { replace: true })
       } catch (createErr) {
-        if (createErr.code === 'auth/email-already-in-use')
-          return fail('Incorrect phone number. Use "Forgot password" if you need to reset it.', ERROR_CODES.emailAlreadyInUse)
-        if (createErr.code === 'auth/weak-password')
+        if (createErr.code === 'auth/email-already-in-use') {
+          return fail('Incorrect phone number. Use "Forgot your phone number?" if you need to reset it.', ERROR_CODES.wrongPassword)
+        }
+        if (createErr.code === 'auth/weak-password') {
           return fail('Phone number is too weak to use as a password. Enter a valid phone number.', ERROR_CODES.weakPhonePassword)
-
+        }
         return fail(createErr.message || 'Sign-in failed. Check your details and try again.', ERROR_CODES.signInFailed)
       }
     }
