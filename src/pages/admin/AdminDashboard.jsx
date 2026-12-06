@@ -4,6 +4,7 @@ import {
   Plus, Eye, CheckCircle2, Circle, Trash2, Pencil, Loader2, AlertTriangle, X, LogOut, Check,
   Menu, Sun, Moon, Monitor, LayoutDashboard, BookOpen, Users, UserPlus, Search, ChevronRight,
   ArrowRightLeft, RotateCcw, UserX, GraduationCap, TrendingUp, Clock, Award, Shield, GitMerge,
+  ClipboardPaste, Sparkles,
 } from 'lucide-react'
 import { useAuth } from '../../contexts/AuthContext'
 import { useTheme } from '../../contexts/ThemeContext'
@@ -14,6 +15,7 @@ import {
   cancelPendingEnrollment, setUserRole, mergeUserIdentity, normalizeEmail,
 } from '../../lib/data'
 import { grantAccessOnly } from '../../lib/access'
+import { parseStudentClipboard } from '../../lib/clipboardParse'
 
 const TABS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -578,6 +580,19 @@ function CourseStudentsSidebar({ course, data, model, refresh, showToast, meUid,
     if (ok) setSelectedUid('')
   }
 
+  function handleInvitePaste(e) {
+    const text = e.clipboardData?.getData('text') || ''
+    const parsed = parseStudentClipboard(text)
+    if (parsed.foundCount >= 2 || parsed.hasLabels || text.includes('\n')) {
+      e.preventDefault()
+      setInviteForm(f => ({
+        name: parsed.name || f.name,
+        email: parsed.email || f.email,
+      }))
+      if (parsed.name || parsed.email) showToast('ok', 'Auto-filled from clipboard.')
+    }
+  }
+
   async function handleInviteByEmail(e) {
     e.preventDefault()
     const cleanEmail = normalizeEmail(inviteForm.email)
@@ -711,6 +726,7 @@ function CourseStudentsSidebar({ course, data, model, refresh, showToast, meUid,
                     placeholder="Full name"
                     value={inviteForm.name}
                     onChange={e => setInviteForm(f => ({ ...f, name: e.target.value }))}
+                    onPaste={handleInvitePaste}
                     className="admin-input py-2"
                   />
                   <input
@@ -719,6 +735,7 @@ function CourseStudentsSidebar({ course, data, model, refresh, showToast, meUid,
                     placeholder="student@email.com"
                     value={inviteForm.email}
                     onChange={e => setInviteForm(f => ({ ...f, email: e.target.value }))}
+                    onPaste={handleInvitePaste}
                     className="admin-input py-2"
                   />
                 </div>
@@ -1186,7 +1203,66 @@ function ManualAccessPanel({ courses, users, showToast, onDone }) {
   const [form, setForm] = useState({ name: '', email: '', phone: '', courseId: '' })
   const [status, setStatus] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [pasteHint, setPasteHint] = useState('')
+  const [quickPasteOpen, setQuickPasteOpen] = useState(false)
+  const quickPasteRef = useRef(null)
   const field = (key) => ({ value: form[key], onChange: e => setForm(f => ({ ...f, [key]: e.target.value })) })
+
+  function applyParsedText(rawText) {
+    const parsed = parseStudentClipboard(rawText)
+    if (!parsed.foundCount) {
+      showToast('error', 'Could not detect a name, email, or phone number in the pasted text.')
+      return false
+    }
+    setForm(f => ({
+      ...f,
+      name: parsed.name || f.name,
+      email: parsed.email || f.email,
+      phone: parsed.phone || f.phone,
+    }))
+    const filled = [
+      parsed.name && 'Name',
+      parsed.email && 'Email',
+      parsed.phone && 'Phone',
+    ].filter(Boolean)
+    const msg = `Filled ${filled.join(', ')} from clipboard.`
+    setPasteHint(msg)
+    showToast('ok', msg)
+    setQuickPasteOpen(false)
+    return true
+  }
+
+  async function handleClipboardButton() {
+    setPasteHint('')
+    if (!navigator.clipboard?.readText) {
+      setQuickPasteOpen(true)
+      setTimeout(() => quickPasteRef.current?.focus(), 20)
+      return
+    }
+    try {
+      const text = await navigator.clipboard.readText()
+      if (!text || !text.trim()) {
+        showToast('error', 'Clipboard is empty. Copy student details first.')
+        return
+      }
+      applyParsedText(text)
+    } catch {
+      // Browser blocked programmatic clipboard read — show instant Ctrl+V paste box
+      setQuickPasteOpen(true)
+      setTimeout(() => quickPasteRef.current?.focus(), 20)
+      showToast('ok', 'Press Ctrl+V / Cmd+V in the paste box or any field below.')
+    }
+  }
+
+  function handleFieldPaste(e) {
+    const text = e.clipboardData?.getData('text') || ''
+    if (!text) return
+    const parsed = parseStudentClipboard(text)
+    if (parsed.foundCount >= 2 || parsed.hasLabels || text.includes('\n')) {
+      e.preventDefault()
+      applyParsedText(text)
+    }
+  }
 
   async function handleGrant(e) {
     e.preventDefault()
@@ -1204,6 +1280,7 @@ function ManualAccessPanel({ courses, users, showToast, onDone }) {
         showToast('ok', `Access granted for ${cleanEmail}.`)
       }
       setForm(f => ({ ...f, name: '', email: '', phone: '' }))
+      setPasteHint('')
       onDone?.()
     } catch (err) {
       console.error(err)
@@ -1216,10 +1293,57 @@ function ManualAccessPanel({ courses, users, showToast, onDone }) {
     <>
       <PageTitle title="Grant access" subtitle="For students who paid directly (bank transfer, cash, etc). No emails are sent from your end." />
       <form onSubmit={handleGrant} className="card p-6 max-w-xl space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-soft">
+          <div className="flex items-center gap-2 text-xs text-muted">
+            <Sparkles className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+            <span>Paste copied details — subheads like <code className="text-[11px] font-mono">Name:</code> are trimmed automatically.</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleClipboardButton}
+            className="btn-secondary py-1.5 px-3 text-xs shrink-0"
+          >
+            <ClipboardPaste className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" />
+            Paste from clipboard
+          </button>
+        </div>
+
+        {quickPasteOpen && (
+          <div className="rounded-xl border border-amber-300/60 dark:border-amber-500/30 bg-amber-500/5 p-3 space-y-2 row-in">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-amber-700 dark:text-amber-400">Paste student details here (Ctrl+V / Cmd+V)</span>
+              <button type="button" onClick={() => setQuickPasteOpen(false)} className="icon-btn h-6 w-6"><X className="h-3.5 w-3.5" /></button>
+            </div>
+            <textarea
+              ref={quickPasteRef}
+              rows={3}
+              placeholder={"Name: Adaeze Okafor\nEmail: adaeze@gmail.com\nPhone: 08031234567"}
+              className="admin-input text-xs"
+              onPaste={e => {
+                const text = e.clipboardData?.getData('text') || ''
+                if (text) {
+                  e.preventDefault()
+                  applyParsedText(text)
+                }
+              }}
+              onChange={e => {
+                if (e.target.value.trim()) applyParsedText(e.target.value)
+              }}
+            />
+          </div>
+        )}
+
+        {pasteHint && (
+          <div className="flex items-center justify-between gap-2 rounded-lg bg-emerald-500/10 border border-emerald-500/25 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300 row-in">
+            <span className="flex items-center gap-1.5"><Check className="h-3.5 w-3.5 shrink-0" /> {pasteHint}</span>
+            <button type="button" onClick={() => setPasteHint('')} className="opacity-70 hover:opacity-100"><X className="h-3 w-3" /></button>
+          </div>
+        )}
+
         {[['name', 'Student name', 'text', 'Full name'], ['email', 'Student email', 'email', 'their@email.com'], ['phone', 'Student phone number', 'tel', 'Their phone number']].map(([k, l, t, p]) => (
           <label key={k} className="block">
             <span className="block text-xs font-medium uppercase tracking-wide text-muted mb-1.5">{l}</span>
-            <input required type={t} placeholder={p} className="admin-input" {...field(k)} />
+            <input required type={t} placeholder={p} className="admin-input" onPaste={handleFieldPaste} {...field(k)} />
           </label>
         ))}
         <label className="block">
